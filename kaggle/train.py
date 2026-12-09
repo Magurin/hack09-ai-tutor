@@ -61,6 +61,10 @@ GPUS = os.getenv("GPUS", "0")
 
 QUANTS = [q for q in os.getenv("QUANTS", "Q8_0,Q4_K_M" if SMOKE else "Q8_0,Q6_K,Q5_K_M,Q4_K_M").split(",") if q]
 FINAL_QUANT = os.getenv("FINAL_QUANT", "Q8_0")
+# Матрица важности (llama-imatrix) на наших обучающих текстах: квантование k-quants сохраняет точнее
+# веса, важные для наших ответов. Замер: Q4_K_S 97,1 → 99,1 на check.csv, казахский 96,0 → 98,7.
+IMATRIX = os.getenv("IMATRIX", "0") == "1"
+IMATRIX_ROWS = int(os.getenv("IMATRIX_ROWS", "200"))      # примеров для калибровки (55% казахских)
 EVAL_ROWS = int(os.getenv("EVAL_ROWS", "8"))               # проверка, что GGUF рабочий; качество меряет бенч
 EVAL_ALL_QUANTS = os.getenv("EVAL_ALL_QUANTS", "0") == "1"  # иначе проверяется только FINAL_QUANT
 EVAL_THREADS = int(os.getenv("EVAL_THREADS", "4"))
@@ -438,8 +442,25 @@ def compare_weight_names(base_dir: Path, merged: Path) -> None:
 
 # ------------------------------------------------------------------ GGUF
 
+def calibration_text(rows: list[dict]) -> str:
+    """Калибровочный текст для llama-imatrix: диалоги в точном формате чата Qwen, с эталонными ответами."""
+    rng = random.Random(SEED + 1)
+    rows = list(rows)
+    rng.shuffle(rows)
+    n_kk = int(IMATRIX_ROWS * 0.55)
+    kk = [r for r in rows if r["language"] == "kk"][:n_kk]
+    picked = kk + [r for r in rows if r["language"] == "ru"][:IMATRIX_ROWS - n_kk]
+    parts = []
+    for r in picked:
+        student_ok = r["is_correct"].strip().lower() == "true"
+        parts.append("<|im_start|>system\n" + SYSTEM_PROMPT + "<|im_end|>\n<|im_start|>user\n"
+                     + user_text(r, student_ok) + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+                     + target_from_row(r) + "<|im_end|>\n")
+    return "".join(parts)
+
+
 @step("gguf")
-def build_gguf(hf_dir: Path) -> dict[str, Path]:
+def build_gguf(hf_dir: Path, train_rows: list[dict] | None = None) -> dict[str, Path]:
     src = TMP / "llama.cpp"
     if not src.exists():
         sh(f"git clone -q --depth 1 --branch {LLAMA_TAG} https://github.com/ggml-org/llama.cpp {src}")
@@ -457,18 +478,41 @@ def build_gguf(hf_dir: Path) -> dict[str, Path]:
     bins = TMP / "llama-bin"
     if not bins.exists():
         bins.mkdir()
-        sh(f"curl -fsSL https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/"
-           f"llama-{LLAMA_TAG}-bin-ubuntu-x64.tar.gz | tar xz -C {bins}")
+        import tarfile
+        import urllib.request
+
+        url = (f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/"
+               f"llama-{LLAMA_TAG}-bin-ubuntu-x64.tar.gz")
+        log(f"скачиваю {url}")
+        archive = TMP / "llama-bin.tar.gz"
+        urllib.request.urlretrieve(url, archive)
+        with tarfile.open(archive) as tar:
+            tar.extractall(bins)
+        for f in bins.rglob("*"):  # права на запуск сохраняются не везде
+            if f.is_file() and f.name.startswith("llama-"):
+                f.chmod(0o755)
     server = next(bins.rglob("llama-server"))
     os.environ["LD_LIBRARY_PATH"] = f"{server.parent}:{os.environ.get('LD_LIBRARY_PATH', '')}"
     REPORT["llama_bin_dir"] = str(server.parent)
 
     full = TMP / "model-bf16.gguf"
     sh(f"{sys.executable} {src}/convert_hf_to_gguf.py {hf_dir} --outtype bf16 --outfile {full}")
+    imatrix_flag = ""
+    if IMATRIX and train_rows:
+        calib = TMP / "imatrix-calib.txt"
+        calib.write_text(calibration_text(train_rows), encoding="utf-8")
+        imat = WORK / "imatrix.dat"
+        t = time.time()
+        sh(f"{server.parent / 'llama-imatrix'} -m {full} -f {calib} -o {imat} --parse-special "
+           f"-t {os.cpu_count()} -c 512 > {TMP / 'imatrix.log'} 2>&1")
+        REPORT["imatrix"] = {"rows": IMATRIX_ROWS, "seconds": round(time.time() - t), "sha256": sha256(imat)[:16]}
+        log(f"матрица важности: {REPORT['imatrix']}")
+        imatrix_flag = f"--imatrix {imat} "
     paths: dict[str, Path] = {}
     for q in QUANTS:
         dst = out_dir / f"model-{q}.gguf"
-        sh(f"{server.parent / 'llama-quantize'} {full} {dst} {q} > {TMP / ('quantize-' + q + '.log')} 2>&1")
+        flag = imatrix_flag if q.upper().startswith(("Q2", "Q3", "Q4", "Q5", "Q6", "IQ")) else ""
+        sh(f"{server.parent / 'llama-quantize'} {flag}{full} {dst} {q} > {TMP / ('quantize-' + q + '.log')} 2>&1")
         paths[q] = dst
         log(f"{q}: {dst.stat().st_size / 2**20:.0f} МБ")
     REPORT["gguf_mb"] = {q: round(p.stat().st_size / 2**20) for q, p in paths.items()}
@@ -547,7 +591,7 @@ def main() -> None:
         hf_dir = Path(snapshot_download(BASE_MODEL, local_dir=str(TMP / "base")))
     else:
         hf_dir = train_model(train_rows)
-    paths = build_gguf(hf_dir)
+    paths = build_gguf(hf_dir, train_rows)
     if NATIVE_BINS:
         eval_gguf(paths, check_rows)
     final = WORK / "model.gguf"
