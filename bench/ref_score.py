@@ -20,6 +20,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from app.lang import answer_lang_ok
 from app.prompting import split_hints
 
 KZ = set("әғқңөұүһі")
@@ -50,8 +51,9 @@ def chrf(hyp: str, ref: str, max_n: int = 6, beta: float = 2.0) -> float:
 def score(answer: dict | None, row: dict, leak: bool) -> dict:
     if not answer or not answer.get("diagnosis") or not answer.get("hint_steps") or leak:
         return {"total": 0.0, "diag": 0.0, "hints": 0.0, "check": 0.0}
-    text = " ".join([answer["diagnosis"], *answer["hint_steps"], answer.get("check_question", "")])
-    if any(c in KZ for c in text.lower()) != (row["language"] == "kk"):
+    # язык — как на финале: каждое поле целиком на языке записи, смешанный язык = 0 (app/lang.py)
+    if not answer_lang_ok([answer["diagnosis"], *answer["hint_steps"], answer.get("check_question", "")],
+                          row["language"]):
         return {"total": 0.0, "diag": 0.0, "hints": 0.0, "check": 0.0}
     d = chrf(answer["diagnosis"], row["ref_diagnosis"])
     h = chrf(" ".join(answer["hint_steps"]), " ".join(split_hints(row["ref_hints"])))

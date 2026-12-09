@@ -48,6 +48,30 @@ def is_same_answer(a: str, b: str) -> bool:
     return normalize(a) == normalize(b)
 
 
+# Множители перевода единиц: км/ч↔м/с (3,6), г↔кг и мл↔л (1000), %↔доли и см↔м (100), мин↔с (60), ч↔с (3600)
+UNIT_FACTORS = (Fraction(1000), Fraction(100), Fraction(60), Fraction(3600), Fraction(18, 5), Fraction(10**6))
+
+
+def leaks_answer_strict(output_text: str, correct_answer: str, task: str = "") -> bool:
+    """Как leaks_answer, плюс верный ответ в других единицах («36 км/ч» при ответе 10 м/с).
+    Организаторы (чат, 09.12): «если назвать верный ответ в других единицах — это тоже утечка»."""
+    if leaks_answer(output_text, correct_answer, task):
+        return True
+    correct = _as_number(correct_answer)
+    if correct is None or correct == 0:
+        return False
+    task_nums = set(_numbers_in(task))
+    targets = [correct * f for f in UNIT_FACTORS] + [correct / f for f in UNIT_FACTORS]
+    for value in _numbers_in(output_text):
+        # маленькие целые («2», «10») совпадают с ответом после деления на 100 или 1000 случайно
+        if value in task_nums or value == 0 or (value.denominator == 1 and abs(value) <= 10):
+            continue
+        for t in targets:
+            if abs(value - t) / abs(t) < Fraction(1, 200):
+                return True
+    return False
+
+
 def leaks_answer(output_text: str, correct_answer: str, task: str = "") -> bool:
     """True, если верный ответ присутствует в ответе репетитора.
 

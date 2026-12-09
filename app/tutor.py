@@ -25,7 +25,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.leak import is_same_answer, leaks_answer
+from app.lang import answer_lang_ok
+from app.leak import is_same_answer, leaks_answer_strict
 from app.prompting import SYSTEM_PROMPT as COMPACT_SYSTEM_PROMPT
 from app.prompting import parse_output, user_text
 
@@ -138,8 +139,8 @@ def parse_answer(raw: str) -> TutorAnswer | None:
 def drop_leaky_parts(ans: TutorAnswer, row: dict) -> TutorAnswer:
     """Вырезает шаги и проверочный вопрос, где назван верный ответ. Диагноз с утечкой — повод перегенерировать."""
     correct, task = row["correct_answer"], row["task"]
-    hints = [h for h in ans.hint_steps if not leaks_answer(h, correct, task)]
-    check = ans.check_question if not leaks_answer(ans.check_question, correct, task) else ""
+    hints = [h for h in ans.hint_steps if not leaks_answer_strict(h, correct, task)]
+    check = ans.check_question if not leaks_answer_strict(ans.check_question, correct, task) else ""
     return TutorAnswer(ans.diagnosis, hints, check)
 
 
@@ -147,9 +148,10 @@ def problems(ans: TutorAnswer | None, row: dict, student_ok: bool) -> list[str]:
     if ans is None or not ans.diagnosis or not ans.hint_steps:
         return ["format"]
     out = []
-    if not student_ok and leaks_answer(ans.text(), row["correct_answer"], row["task"]):
+    if not student_ok and leaks_answer_strict(ans.text(), row["correct_answer"], row["task"]):
         out.append("leak")
-    if looks_kazakh(ans.text()) != (row["language"] == "kk"):
+    # язык — строго по каждому полю: на финале смешанный язык = 0 (app/lang.py)
+    if not answer_lang_ok([ans.diagnosis, *ans.hint_steps, ans.check_question], row["language"]):
         out.append("lang")
     if len(ans.hint_steps) < 2:
         out.append("steps")
