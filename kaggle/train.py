@@ -44,7 +44,7 @@ KK_OVERSAMPLE = float(os.getenv("KK_OVERSAMPLE", "1"))     # 1.5 = каждая 
 AUX_PAIRS = os.getenv("AUX_PAIRS", "")                      # CSV с парами ru–kk для задачи перевода
 AUX_ROWS: list[dict] = []
 
-EPOCHS = float(os.getenv("EPOCHS", "3"))
+EPOCHS = float(os.getenv("EPOCHS", "2"))                    # loss выходит на плато к концу 2-й эпохи
 MAX_STEPS = int(os.getenv("MAX_STEPS", "30" if SMOKE else "-1"))
 LIMIT_ROWS = int(os.getenv("LIMIT_ROWS", "400" if SMOKE else "0"))
 LR = float(os.getenv("LR", "2e-4"))
@@ -61,7 +61,8 @@ GPUS = os.getenv("GPUS", "0")
 
 QUANTS = [q for q in os.getenv("QUANTS", "Q8_0,Q4_K_M" if SMOKE else "Q8_0,Q6_K,Q5_K_M,Q4_K_M").split(",") if q]
 FINAL_QUANT = os.getenv("FINAL_QUANT", "Q8_0")
-EVAL_ROWS = int(os.getenv("EVAL_ROWS", "6" if SMOKE else "40"))
+EVAL_ROWS = int(os.getenv("EVAL_ROWS", "8"))               # проверка, что GGUF рабочий; качество меряет бенч
+EVAL_ALL_QUANTS = os.getenv("EVAL_ALL_QUANTS", "0") == "1"  # иначе проверяется только FINAL_QUANT
 EVAL_THREADS = int(os.getenv("EVAL_THREADS", "4"))
 SKIP_TRAIN = os.getenv("SKIP_TRAIN", "0") == "1"           # только конвертация базовой модели (сравнение)
 
@@ -70,6 +71,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 # Быстрые ядра линейного внимания берём из пакета flash-linear-attention (см. setup: ставится и проверяется
 # тестом на этой GPU). Автозагрузку ядер с HF Hub выключаем: один предсказуемый путь вместо двух.
 os.environ.setdefault("USE_HUB_KERNELS", "NO")
+# На T4 ядрам fla не хватает разделяемой памяти GPU (нужно 69,6 КБ при пределе 64 КБ) — тест их отключит сам.
 FAST_KERNELS = os.getenv("FAST_KERNELS", "1") == "1"
 
 # Проверка ядер gated delta rule на текущей GPU: прямой и обратный проход в dtype обучения.
@@ -501,6 +503,8 @@ def eval_gguf(paths: dict[str, Path], check_rows: list[dict]) -> None:
     rows = check_rows[:EVAL_ROWS]
     REPORT["eval"] = {}
     for q, path in paths.items():
+        if not EVAL_ALL_QUANTS and q != FINAL_QUANT:
+            continue
         proc = start_server(path)
         ok = leaks = 0
         speeds, latencies, samples = [], [], []
