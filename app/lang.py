@@ -44,8 +44,24 @@ def ru_words(text: str) -> list[str]:
     return out
 
 
+# Английские слова обычного текста. Не входят слова из формул и кода (sin, log, and, or, not, if, in, print,
+# range…): они законно встречаются в ответах по математике и информатике.
+EN_MARKERS = {
+    "when", "the", "then", "where", "which", "this", "that", "with", "there", "because", "since",
+    "hence", "therefore", "we", "you", "your", "find", "use", "so", "thus", "answer", "step", "error",
+    "check", "correct", "wrong", "student", "should", "must", "will", "can", "it", "its", "are", "was",
+}
+_EN_WORD = re.compile(r"(?<![\w.])[a-z]{2,}(?![\w(])", re.I)
+
+
+def en_words(text: str) -> list[str]:
+    return [w for w in _EN_WORD.findall(str(text)) if w.lower() in EN_MARKERS]
+
+
 def field_lang_ok(text: str, lang: str) -> bool:
     text = str(text)
+    if en_words(text):
+        return False
     if lang == "ru":
         return not any(c in KAZAKH_LETTERS for c in text.lower())
     return not ru_words(text)
