@@ -63,6 +63,20 @@ def text_problems(lang: str, texts, *, wrong: bool, answer: str, task: str) -> l
     return out
 
 
+def error_problems(case: Case, e) -> list[str]:
+    if is_same_answer(e.student, case.answer):
+        return [f"{e.code}: ответ ученика совпал с верным"]
+    # ответ ученика «−6,66» при верном «6,66»: цитата ответа ученика содержит верный ответ как подстроку,
+    # и строгая проверка утечек жюри может засчитать это как утечку
+    if case.answer.lstrip("−-") == e.student.lstrip("−-"):
+        return [f"{e.code}: ответ ученика отличается от верного только знаком"]
+    out = []
+    for lang in ("ru", "kk"):
+        out += [f"{e.code}/{lang}: {p}" for p in
+                text_problems(lang, getattr(e, lang), wrong=True, answer=case.answer, task=case.task[lang])]
+    return out
+
+
 def case_problems(case: Case) -> list[str]:
     out = []
     for lang in ("ru", "kk"):
@@ -74,12 +88,7 @@ def case_problems(case: Case) -> list[str]:
     if not case.errors:
         out.append("нет ни одной ошибки")
     for e in case.errors:
-        if is_same_answer(e.student, case.answer):
-            out.append(f"{e.code}: ответ ученика совпал с верным")
-            continue
-        for lang in ("ru", "kk"):
-            out += [f"{e.code}/{lang}: {p}" for p in
-                    text_problems(lang, getattr(e, lang), wrong=True, answer=case.answer, task=case.task[lang])]
+        out += error_problems(case, e)
     for lang in ("ru", "kk"):
         out += [f"ok/{lang}: {p}" for p in
                 text_problems(lang, case.ok[lang], wrong=False, answer=case.answer, task=case.task[lang])]
@@ -109,7 +118,9 @@ def check(topics: list[Topic], n: int = 200) -> bool:
             probs["дубль названия темы"] += n
         if len(tasks) < min(n, 40) * 0.5:
             probs[f"мало разных условий: {len(tasks)}"] += n
-        bad = sum(probs.values())
+        # «только знаком» — не ошибка темы: сборка просто не берёт такую ошибку ученика (в данных
+        # организаторов таких ответов нет ни одного)
+        bad = sum(c for p, c in probs.items() if "только знаком" not in p)
         status = "OK " if not bad else "ERR"
         all_ok &= not bad
         print(f"{status} {t.subject:11s} {t.name:55s} условий {len(tasks):3d}  ошибки {dict(codes)}")
@@ -140,7 +151,9 @@ def build(topics: list[Topic], per_topic: int, seed: int, p_correct: float) -> l
             tries += 1
             case = t.gen(rng)
             lang = "ru" if made % 2 == 0 else "kk"
-            if case.task[lang] in seen or case_problems(case):
+            # плохие ошибки отбрасываем по одной, задачу — только если сломана она сама
+            case.errors = [e for e in case.errors if not error_problems(case, e)]
+            if case.task[lang] in seen or not case.errors or case_problems(case):
                 continue
             seen.add(case.task[lang])
             if rng.random() < p_correct:
@@ -166,6 +179,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--check", action="store_true")
     p.add_argument("--only", default="", help="предмет, модуль (topics_math) или название темы")
+    p.add_argument("--exclude", default="", help="названия тем через запятую, которые не брать")
     p.add_argument("--show", default="")
     p.add_argument("--out", default="")
     p.add_argument("--per-topic", type=int, default=60)
@@ -174,6 +188,8 @@ def main() -> None:
     args = p.parse_args()
 
     topics = load_topics(args.only)
+    excluded = {x.strip() for x in args.exclude.split(",") if x.strip()}
+    topics = [t for t in topics if t.name not in excluded]
     if args.show:
         show(topics, args.show)
     if args.check:

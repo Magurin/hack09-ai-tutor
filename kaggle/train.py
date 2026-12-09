@@ -51,7 +51,7 @@ LORA_DROPOUT = float(os.getenv("LORA_DROPOUT", "0.05"))
 BATCH = int(os.getenv("BATCH", "4"))
 GRAD_ACC = int(os.getenv("GRAD_ACC", "4"))
 MAX_LEN = int(os.getenv("MAX_LEN", "640"))
-PRECISION = os.getenv("PRECISION", "fp16")                  # fp16 (смешанная) | fp32; T4 не умеет bf16
+PRECISION = os.getenv("PRECISION", "fp16")                  # fp16 | bf16 (Ampere+, не T4) | fp32
 GRAD_CKPT = os.getenv("GRAD_CKPT", "0") == "1"
 SEED = int(os.getenv("SEED", "42"))
 GPUS = os.getenv("GPUS", "0")
@@ -64,10 +64,33 @@ SKIP_TRAIN = os.getenv("SKIP_TRAIN", "0") == "1"           # только кон
 
 os.environ["CUDA_VISIBLE_DEVICES"] = GPUS
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+# Быстрые ядра линейного внимания берём из пакета flash-linear-attention (см. setup: ставится и проверяется
+# тестом на этой GPU). Автозагрузку ядер с HF Hub выключаем: один предсказуемый путь вместо двух.
+os.environ.setdefault("USE_HUB_KERNELS", "NO")
+FAST_KERNELS = os.getenv("FAST_KERNELS", "1") == "1"
+
+# Проверка ядер gated delta rule на текущей GPU: прямой и обратный проход в dtype обучения.
+_FLA_TEST = r"""
+import torch, torch.nn.functional as F
+from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+import os
+dt = torch.bfloat16 if os.environ.get("PRECISION") == "bf16" else torch.float16  # как при обучении
+B, T, H, K = 2, 100, 4, 128
+q, k, v = (torch.randn(B, T, H, K, device="cuda", dtype=dt, requires_grad=True) for _ in range(3))
+g = F.logsigmoid(torch.randn(B, T, H, device="cuda", dtype=torch.float32)).requires_grad_()
+beta = torch.rand(B, T, H, device="cuda", dtype=dt).requires_grad_()
+o, _ = chunk_gated_delta_rule(q, k, v, g, beta, use_qk_l2norm_in_kernel=True)
+o.float().sum().backward()
+assert torch.isfinite(o.float()).all() and torch.isfinite(q.grad.float()).all()
+print("fla ok", torch.cuda.get_device_name(0), dt)
+"""
 
 ON_KAGGLE = Path("/kaggle/working").exists()
-WORK = Path("/kaggle/working") if ON_KAGGLE else Path.cwd() / "_kaggle_out"
-TMP = Path("/tmp/hack09") if ON_KAGGLE else Path.cwd() / "_kaggle_tmp"
+WORK = Path(os.getenv("WORK_DIR", "/kaggle/working" if ON_KAGGLE else "_kaggle_out")).resolve()
+TMP = Path(os.getenv("TMP_DIR", "/tmp/hack09" if ON_KAGGLE else "_kaggle_tmp")).resolve()
+# Готовые бинарники llama.cpp (квантование, проверка на CPU) есть только под Linux. Локально на Windows
+# конвертер сразу пишет Q8_0, а квантование и проверку делает Docker-образ (bench/server_speed.py).
+NATIVE_BINS = os.getenv("NATIVE_BINS", "1" if sys.platform.startswith("linux") else "0") == "1"
 WORK.mkdir(parents=True, exist_ok=True)
 TMP.mkdir(parents=True, exist_ok=True)
 
@@ -123,8 +146,25 @@ def sha256(path: Path) -> str:
 
 @step("setup")
 def setup() -> None:
-    sh('pip install -q -U "transformers>=5" "peft>=0.17" accelerate huggingface_hub safetensors '
-       'sentencepiece protobuf')
+    if ON_KAGGLE:
+        sh('pip install -q -U "transformers>=5" "peft>=0.17" accelerate huggingface_hub safetensors '
+           'sentencepiece protobuf')
+    REPORT["fast_kernels"] = False
+    if FAST_KERNELS and sys.platform.startswith("linux"):
+        if ON_KAGGLE:
+            subprocess.run("pip install -q flash-linear-attention", shell=True)
+        test = subprocess.run([sys.executable, "-c", _FLA_TEST], capture_output=True, text=True,
+                              env={**os.environ, "PRECISION": PRECISION})
+        REPORT["fast_kernels"] = test.returncode == 0
+        if test.returncode == 0:
+            log(test.stdout.strip())
+        else:
+            err = test.stderr.strip().splitlines()
+            REPORT["fast_kernels_error"] = err[-1] if err else ""
+            log("fla не работает на этой GPU — обучаю на эталонной реализации PyTorch. Ошибка: "
+                + " / ".join(err[-4:]))
+        if test.returncode != 0:  # пакет удаляем, иначе transformers всё равно возьмёт его ядра
+            subprocess.run("pip uninstall -y -q flash-linear-attention fla-core", shell=True)
     import peft
     import torch
     import transformers
@@ -141,26 +181,39 @@ def setup() -> None:
 
 @step("data")
 def load_data() -> tuple[list[dict], list[dict]]:
-    root = ROOT
-    if not (root / "data" / "train.csv").exists():
-        root = TMP / "repo"
-        if not root.exists():
-            ref = f"--branch {REPO_REF}" if REPO_REF else ""
-            sh(f"git clone -q --depth 1 {ref} {REPO_URL} {root}")
-    REPORT["data_root"] = str(root)
-    commit = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    REPORT["data_commit"] = commit
+    # Откуда данные: 1) Kaggle-датасет, приложенный к ноутбуку (tools/kaggle_push.py --data);
+    # 2) репозиторий, из которого запущен скрипт; 3) клон REPO_URL.
+    attached = sorted(Path("/kaggle/input").rglob("train.csv")) if ON_KAGGLE else []
+    if attached:
+        data_dir = attached[0].parent
+    else:
+        root = ROOT
+        if not (root / "data" / "train.csv").exists():
+            root = TMP / "repo"
+            if not root.exists():
+                ref = f"--branch {REPO_REF}" if REPO_REF else ""
+                sh(f"git clone -q --depth 1 {ref} {REPO_URL} {root}")
+        data_dir = root / "data"
+        REPORT["data_commit"] = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                                               capture_output=True, text=True).stdout.strip()
+    REPORT["data_dir"] = str(data_dir)
 
     def read(path: Path) -> list[dict]:
         with path.open(encoding="utf-8") as f:
             return list(csv.DictReader(f))
 
-    train = read(root / "data" / "train.csv")
+    def sha(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+    train = read(data_dir / "train.csv")
+    REPORT["data_sha"] = {"train.csv": sha(data_dir / "train.csv")}
     for extra in EXTRA_CSV:
-        rows = read(root / extra)
-        log(f"доп. данные {extra}: {len(rows)}")
+        path = data_dir / Path(extra).name
+        rows = read(path)
+        REPORT["data_sha"][path.name] = sha(path)
+        log(f"доп. данные {path.name}: {len(rows)}")
         train += rows
-    check = read(root / "data" / "check.csv")
+    check = read(data_dir / "check.csv")
     random.Random(SEED).shuffle(train)
     if LIMIT_ROWS:
         train = train[:LIMIT_ROWS]
@@ -222,11 +275,14 @@ def train_model(train_rows: list[dict]) -> Path:
         return {"input_ids": ids, "labels": labels, "attention_mask": att}
 
     # --- модель: грузим тем же классом, что в оригинале, чтобы веса сохранились с теми же именами
-    model = AutoModelForImageTextToText.from_pretrained(base_dir, dtype=torch.float32)
+    # bf16: базовые веса в bf16, LoRA-адаптеры peft держит в fp32; fp16/fp32: всё в fp32 + autocast
+    model = AutoModelForImageTextToText.from_pretrained(
+        base_dir, dtype=torch.bfloat16 if PRECISION == "bf16" else torch.float32)
     lm_linear = sorted({
         name for name, mod in model.named_modules()
         if isinstance(mod, torch.nn.Linear)
         and not any(s in name for s in ("visual", "vision", "lm_head", "mtp", "embed"))
+        and min(mod.in_features, mod.out_features) >= 64  # in_proj_a/b: 16 выходов, LoRA там не нужна
     })
     kinds: dict[str, int] = {}
     for name in lm_linear:
@@ -236,9 +292,8 @@ def train_model(train_rows: list[dict]) -> Path:
 
     model = get_peft_model(model, LoraConfig(r=LORA_R, lora_alpha=LORA_ALPHA, lora_dropout=LORA_DROPOUT,
                                              target_modules=lm_linear, bias="none"))
-    if GRAD_CKPT:
-        model.gradient_checkpointing_enable()
-        model.enable_input_require_grads()
+    if GRAD_CKPT:  # пересчёт активаций при обратном проходе: дольше на ~30%, памяти в разы меньше
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
     REPORT["params"] = {"trainable": trainable, "total": total}
@@ -250,10 +305,44 @@ def train_model(train_rows: list[dict]) -> Path:
         output_dir=str(TMP / "ckpt"), per_device_train_batch_size=BATCH, gradient_accumulation_steps=GRAD_ACC,
         num_train_epochs=EPOCHS, max_steps=MAX_STEPS, learning_rate=LR, lr_scheduler_type="cosine",
         warmup_steps=max(1, int(0.05 * total_steps)), weight_decay=0.0, logging_steps=5,
-        save_strategy="no", report_to="none", fp16=PRECISION == "fp16", seed=SEED, data_seed=SEED,
-        dataloader_num_workers=2, remove_unused_columns=False,
+        save_strategy="no", report_to="none", fp16=PRECISION == "fp16", bf16=PRECISION == "bf16",
+        seed=SEED, data_seed=SEED, remove_unused_columns=False,
+        dataloader_num_workers=0 if os.name == "nt" else 2,  # на Windows collate из замыкания не пиклится
     )
-    trainer = Trainer(model=model, args=args, train_dataset=examples, data_collator=collate)
+    class AnswerOnlyTrainer(Trainer):
+        """Два ускорения обучения, которые не меняют сам loss.
+
+        1. Логиты считаем только для токенов ответа. Словарь Qwen3.5 — 248 тыс. токенов, и логиты по всему
+           промпту (а loss по нему всё равно не считается) занимают больше памяти, чем вся остальная модель.
+        2. Батчи собираем из примеров близкой длины — меньше паддинга.
+        """
+
+        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+            labels = inputs["labels"]
+            core = model.get_base_model() if hasattr(model, "get_base_model") else model
+            hidden = core.model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"],
+                                use_cache=False)[0]
+            keep = labels[:, 1:] != -100                      # позиция t предсказывает токен t+1
+            logits = core.lm_head(hidden[:, :-1][keep])
+            loss = torch.nn.functional.cross_entropy(logits.float(), labels[:, 1:][keep])
+            return (loss, {"loss": loss}) if return_outputs else loss
+
+        def get_train_dataloader(self):
+            ds, rng = self.train_dataset, random.Random(SEED)
+            order = sorted(range(len(ds)), key=lambda i: len(ds[i]["input_ids"]))
+            batches = [order[i:i + BATCH] for i in range(0, len(order), BATCH)]
+
+            class ShuffledBatches(torch.utils.data.Sampler):
+                def __iter__(self):                           # новый порядок батчей на каждой эпохе
+                    rng.shuffle(batches)
+                    return iter(batches)
+
+                def __len__(self):
+                    return len(batches)
+
+            return torch.utils.data.DataLoader(ds, batch_sampler=ShuffledBatches(), collate_fn=self.data_collator)
+
+    trainer = AnswerOnlyTrainer(model=model, args=args, train_dataset=examples, data_collator=collate)
     result = trainer.train()
     REPORT["train"] = {"steps": total_steps, "train_loss": result.training_loss,
                        "runtime_s": round(result.metrics.get("train_runtime", 0), 1),
@@ -319,6 +408,13 @@ def build_gguf(hf_dir: Path) -> dict[str, Path]:
     src = TMP / "llama.cpp"
     if not src.exists():
         sh(f"git clone -q --depth 1 --branch {LLAMA_TAG} https://github.com/ggml-org/llama.cpp {src}")
+    out_dir = WORK / "gguf"
+    out_dir.mkdir(exist_ok=True)
+    if not NATIVE_BINS:
+        dst = out_dir / "model-Q8_0.gguf"
+        sh(f'"{sys.executable}" "{src / "convert_hf_to_gguf.py"}" "{hf_dir}" --outtype q8_0 --outfile "{dst}"')
+        REPORT["gguf_mb"] = {"Q8_0": round(dst.stat().st_size / 2**20)}
+        return {"Q8_0": dst}
     bins = TMP / "llama-bin"
     if not bins.exists():
         bins.mkdir()
@@ -330,8 +426,6 @@ def build_gguf(hf_dir: Path) -> dict[str, Path]:
 
     full = TMP / "model-bf16.gguf"
     sh(f"{sys.executable} {src}/convert_hf_to_gguf.py {hf_dir} --outtype bf16 --outfile {full}")
-    out_dir = WORK / "gguf"
-    out_dir.mkdir(exist_ok=True)
     paths: dict[str, Path] = {}
     for q in QUANTS:
         dst = out_dir / f"model-{q}.gguf"
@@ -413,7 +507,8 @@ def main() -> None:
     else:
         hf_dir = train_model(train_rows)
     paths = build_gguf(hf_dir)
-    eval_gguf(paths, check_rows)
+    if NATIVE_BINS:
+        eval_gguf(paths, check_rows)
     final = WORK / "model.gguf"
     shutil.copy(paths[FINAL_QUANT], final)
     REPORT["final"] = {"quant": FINAL_QUANT, "size_mb": round(final.stat().st_size / 2**20), "sha256": sha256(final)}

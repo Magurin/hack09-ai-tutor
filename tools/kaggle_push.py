@@ -18,6 +18,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,8 +52,60 @@ def build_script(env: dict[str, str]) -> str:
     return script
 
 
+DATA_FILES = ("train.csv", "check.csv", "synth.csv")
+DATA_SLUG = "hack09-data"
+
+
+def kgl(account: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    proc = subprocess.run([sys.executable, str(ROOT / "tools" / "kgl.py"), account, *args],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if check and proc.returncode != 0:
+        sys.exit(f"kaggle {' '.join(args)}: {proc.stdout}\n{proc.stderr}")
+    return proc
+
+
+def push_data(account: str) -> str:
+    """Приватный датасет <account>/hack09-data с data/*.csv. Репозиторий пока приватный, и Kaggle
+    не может его склонировать, поэтому данные приезжают в ноутбук датасетом. Обновляется, если
+    файлы изменились (сравнение по SHA-256)."""
+    import hashlib
+
+    ref = f"{account}/{DATA_SLUG}"
+    folder = ROOT / "kaggle" / "_build" / f"data-{account}"
+    folder.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    for name in DATA_FILES:
+        src = ROOT / "data" / name
+        data = src.read_bytes()
+        digest.update(name.encode() + data)
+        (folder / name).write_bytes(data)
+    stamp = folder / ".pushed_sha"
+    new_sha = digest.hexdigest()
+    (folder / "dataset-metadata.json").write_text(json.dumps({
+        "id": ref, "title": DATA_SLUG, "licenses": [{"name": "other"}],
+        "description": "AI Hackathon 2026: train.csv, check.csv (организаторы) и synth.csv (наша синтетика).",
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    exists = kgl(account, "datasets", "status", ref, check=False).returncode == 0
+    if exists and stamp.exists() and stamp.read_text() == new_sha:
+        print(f"датасет {ref} актуален")
+        return ref
+    if exists:
+        kgl(account, "datasets", "version", "-p", str(folder), "-m", f"data {new_sha[:12]}")
+    else:
+        kgl(account, "datasets", "create", "-p", str(folder))
+    for _ in range(60):  # ноутбук можно запускать, когда датасет обработан
+        status = kgl(account, "datasets", "status", ref, check=False).stdout.strip().lower()
+        if "ready" in status:
+            break
+        time.sleep(5)
+    stamp.write_text(new_sha)
+    print(f"датасет {ref} загружен ({new_sha[:12]})")
+    return ref
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
+    p.add_argument("--data", action="store_true", help="приложить data/*.csv приватным Kaggle-датасетом")
     p.add_argument("--account", required=True)
     p.add_argument("--slug", required=True, help="имя ноутбука в Kaggle: латиница, цифры, дефисы")
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE, можно несколько раз")
@@ -64,6 +117,7 @@ def main() -> None:
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,49}", args.slug):
         sys.exit("slug: 3–50 символов, строчная латиница, цифры и дефисы")
     env = dict(kv.split("=", 1) for kv in args.env)
+    datasets = [push_data(args.account)] if args.data and not args.dry_run else []
     out = ROOT / "kaggle" / "_build" / args.slug
     out.mkdir(parents=True, exist_ok=True)
     (out / "train.py").write_text(build_script(env), encoding="utf-8")
@@ -77,7 +131,7 @@ def main() -> None:
         "enable_gpu": True,
         "enable_internet": True,
         "machine_shape": args.accelerator,
-        "dataset_sources": [], "competition_sources": [], "kernel_sources": [], "model_sources": [],
+        "dataset_sources": datasets, "competition_sources": [], "kernel_sources": [], "model_sources": [],
     }, indent=2), encoding="utf-8")
     print(f"собрано: {out}")
     if args.dry_run:
