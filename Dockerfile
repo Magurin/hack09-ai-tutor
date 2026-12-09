@@ -15,10 +15,14 @@ COPY models/ models/
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# PROMPT_VERSION должен совпадать с версией, на которой обучена модель в models/model.gguf
+# (она записана в run_report.json Kaggle-ноутбука: config.PROMPT_VERSION)
 ENV TUTOR_BACKEND=llamacpp \
     MODEL_PATH=/srv/tutor/models/model.gguf \
     LLAMA_URL=http://127.0.0.1:8081 \
-    LLAMA_THREADS=4
+    LLAMA_THREADS=4 \
+    PROMPT_STYLE=compact \
+    PROMPT_VERSION=2
 
 EXPOSE 8000
 ENTRYPOINT ["/entrypoint.sh"]

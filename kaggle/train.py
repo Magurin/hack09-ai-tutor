@@ -108,6 +108,10 @@ from app.prompting import (SYSTEM_PROMPT, parse_output, split_hints, target_from
                            target_text, translate_text, user_text)  # INLINED-REMOVE
 
 REPORT: dict = {"mode": MODE, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "steps": {}}
+# все параметры запуска — чтобы по отчёту было видно, как обучена модель (в т. ч. версия промпта для сервиса)
+REPORT["config"] = {k: v for k, v in globals().items()
+                    if k.isupper() and isinstance(v, (str, int, float, bool, list)) and k not in ("AUX_ROWS",)}
+REPORT["config"]["PROMPT_VERSION"] = int(os.getenv("PROMPT_VERSION", "1"))
 T0 = time.time()
 
 
@@ -198,8 +202,11 @@ def load_data() -> tuple[list[dict], list[dict]]:
                 ref = f"--branch {REPO_REF}" if REPO_REF else ""
                 sh(f"git clone -q --depth 1 {ref} {REPO_URL} {root}")
         data_dir = root / "data"
-        REPORT["data_commit"] = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
-                                               capture_output=True, text=True).stdout.strip()
+        try:
+            REPORT["data_commit"] = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                                                   capture_output=True, text=True).stdout.strip()
+        except FileNotFoundError:  # в образе без git коммит не узнать — данные всё равно описаны SHA-256
+            REPORT["data_commit"] = ""
     REPORT["data_dir"] = str(data_dir)
 
     def read(path: Path) -> list[dict]:
@@ -436,11 +443,15 @@ def build_gguf(hf_dir: Path) -> dict[str, Path]:
         sh(f"git clone -q --depth 1 --branch {LLAMA_TAG} https://github.com/ggml-org/llama.cpp {src}")
     out_dir = WORK / "gguf"
     out_dir.mkdir(exist_ok=True)
-    if not NATIVE_BINS:
-        dst = out_dir / "model-Q8_0.gguf"
-        sh(f'"{sys.executable}" "{src / "convert_hf_to_gguf.py"}" "{hf_dir}" --outtype q8_0 --outfile "{dst}"')
-        REPORT["gguf_mb"] = {"Q8_0": round(dst.stat().st_size / 2**20)}
-        return {"Q8_0": dst}
+    if not NATIVE_BINS:  # квантование из bf16 потом делает Docker-образ с llama-quantize
+        paths = {}
+        for outtype, name in (("q8_0", "Q8_0"), ("bf16", "bf16")):
+            dst = out_dir / f"model-{name}.gguf"
+            sh(f'"{sys.executable}" "{src / "convert_hf_to_gguf.py"}" "{hf_dir}" --outtype {outtype} '
+               f'--outfile "{dst}" > "{TMP / ("convert-" + name + ".log")}" 2>&1')
+            paths[name] = dst
+        REPORT["gguf_mb"] = {k: round(p.stat().st_size / 2**20) for k, p in paths.items()}
+        return {"Q8_0": paths["Q8_0"]}
     bins = TMP / "llama-bin"
     if not bins.exists():
         bins.mkdir()
