@@ -1,0 +1,9 @@
+# Жюри собирает образ на Linux: скрипты и данные всегда с LF, даже если коммит сделан с Windows
+* text=auto eol=lf
+*.sh text eol=lf
+*.csv text eol=lf
+*.png binary
+*.pdf binary
+*.docx binary
+*.woff2 binary
+*.gguf binary

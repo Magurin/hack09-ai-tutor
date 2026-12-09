@@ -1,0 +1,13 @@
+# В образ идут только app/, prompts/, data/train.csv, models/, docker/ и requirements.txt
+.git
+.github
+.venv
+__pycache__
+*.pyc
+docs
+reports
+kaggle
+base
+bench_results.json
+BENCH_REPORT.md
+*.pdf

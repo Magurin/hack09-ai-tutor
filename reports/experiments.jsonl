@@ -1,0 +1,1 @@
+{"label": "база q8_0, шаблон как есть (few-shot 2, cpuset 0-3)", "records_total": 100, "records_counted": 58, "tps_median_json": 28.71, "tps_median_text": 24.41, "tokens_median_json": 172.5, "tokens_median_text": 147.0, "latency_median_s": 6.14, "latency_mean_s": 6.08, "latency_p95_s": 8.06, "latency_max_s": 9.17}

@@ -6,3 +6,9 @@ models/*
 !models/.gitkeep
 *.gguf
 *.safetensors
+
+# сборка Kaggle-скриптов и скачанные результаты
+kaggle/_build/
+kaggle/_out/
+_kaggle_out/
+_kaggle_tmp/
