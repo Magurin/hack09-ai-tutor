@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.lang import answer_lang_ok
+from app.novelty import NoveltyIndex
+from app.template import template_answer
 from app.leak import is_same_answer, leaks_answer_strict
 from app.prompting import SYSTEM_PROMPT as COMPACT_SYSTEM_PROMPT
 from app.prompting import parse_output, user_text
@@ -40,6 +42,11 @@ MAX_NEW_TOKENS = int(os.getenv("MAX_NEW_TOKENS", "256"))
 RETRIES = int(os.getenv("RETRIES", "2"))                  # дополнительные попытки после первой
 TIME_BUDGET_S = float(os.getenv("TIME_BUDGET_S", "20"))   # новую попытку не начинаем, если не успеем
 RETRY_TEMPERATURES = (0.0, 0.5, 0.8, 1.0)
+# Детектор незнакомых тем (app/novelty.py): похожесть условия на задачи из обучения ниже порога — отвечаем
+# шаблоном. Слепая оценка судьёй на новых темах: шаблон 21,6 из 100, модель 10,7. Порог — посередине зазора
+# между знакомыми (от 0,74) и новыми (до 0,57) темами на наших данных. NOVELTY_THRESHOLD=0 — выключить.
+NOVELTY_THRESHOLD = float(os.getenv("NOVELTY_THRESHOLD", "0.65"))
+NOVELTY_DATA = [p for p in os.getenv("NOVELTY_DATA", "data/train.csv,data/synth_full.csv").split(",") if p]
 
 
 @dataclass
@@ -169,29 +176,9 @@ def rank(issues: list[str]) -> tuple[bool, int]:
 
 
 def fallback_answer(row: dict, student_ok: bool) -> TutorAnswer:
-    """Безопасный ответ без чисел: лучше слабый ответ, чем 0 за пустой."""
-    kk = row["language"] == "kk"
-    if student_ok:
-        if kk:
-            return TutorAnswer("Жауабың дұрыс: шешу жолың есептің шартына сәйкес келеді.",
-                               ["Қолданған формулаң мен қадамдарыңды қысқаша қайталап жаз",
-                                "Әр қадамда өлшем бірліктерінің сәйкес келетінін тексер"],
-                               "Осы тәсіл басқа сандармен де жұмыс істей ме?")
-        return TutorAnswer("Ответ верный: ход решения соответствует условию задачи.",
-                           ["Кратко повтори формулу и шаги, которые ты использовал",
-                            "Проверь, что единицы измерения согласованы на каждом шаге"],
-                           "Сработает ли твой способ с другими числами?")
-    if kk:
-        return TutorAnswer("Жауабың дұрыс жауаппен сәйкес келмейді: шешудің бір қадамында қате бар.",
-                           ["Шартта не берілгенін және нені табу керектігін жазып ал",
-                            "Осы шамаларды байланыстыратын формуланы немесе ережені жаз",
-                            "Мәндерді қойып, әр есептеуді және өлшем бірліктерін тексер"],
-                           "Жауабыңның өлшем бірлігі мен шамасы есептің сұрағына сәйкес пе?")
-    return TutorAnswer("Ответ не совпадает с верным: в одном из шагов решения есть ошибка.",
-                       ["Выпиши, что дано в условии и что нужно найти",
-                        "Запиши формулу или правило, которое связывает эти величины",
-                        "Подставь значения и проверь каждое вычисление и единицы измерения"],
-                       "Совпадают ли единицы измерения и порядок величины ответа с тем, что спрашивается?")
+    """Шаблонный ответ без чисел (app/template.py): для незнакомых тем и как запасной вместо пустого."""
+    diag, hints, check = template_answer(row, student_ok)
+    return TutorAnswer(diag, hints, check)
 
 
 # ---------------------------------------------------------------- бэкенды
@@ -267,6 +254,7 @@ class Tutor:
         self.backend = BACKENDS[name]()
         k = int(os.getenv("FEWSHOT_K", "2")) if fewshot_k is None else fewshot_k
         self.fewshot = load_fewshot(k=k) if PROMPT_STYLE == "template" else []
+        self.novelty = NoveltyIndex([ROOT / p for p in NOVELTY_DATA]) if NOVELTY_THRESHOLD > 0 else None
         self.last_info: dict = {}
 
     def answer(self, row: dict) -> tuple[TutorAnswer | None, str]:
@@ -274,6 +262,15 @@ class Tutor:
         утечки и языка — в худшем случае это запасной ответ."""
         start = time.perf_counter()
         student_ok = is_same_answer(row["student_answer"], row["correct_answer"])
+        if self.novelty is not None and self.novelty.n > 1:
+            sim = self.novelty.similarity(row["task"], row["language"], row["subject"])
+            if sim < NOVELTY_THRESHOLD:  # незнакомая тема: шаблон надёжнее модели
+                self.last_info = {"attempts": 0, "novel": True, "similarity": round(sim, 3), "fallback": True,
+                                  "seconds": round(time.perf_counter() - start, 3)}
+                if os.getenv("TUTOR_LOG", "1") == "1":
+                    print(f"tutor id={row.get('id')} {json.dumps(self.last_info, ensure_ascii=False)}",
+                          file=sys.stderr, flush=True)
+                return fallback_answer(row, student_ok), ""
         messages = build_messages(row, self.fewshot, student_ok)
         best, best_issues, raw, history = None, None, "", []
         for attempt in range(1 + RETRIES):
