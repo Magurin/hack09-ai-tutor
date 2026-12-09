@@ -53,7 +53,7 @@ def build_script(env: dict[str, str]) -> str:
 
 
 DATA_FILES = ("train.csv", "check.csv", "synth.csv", "synth_pairs.csv", "holdout_physics.csv",
-              "synth_full.csv", "synth_pairs_full.csv")
+              "synth_full.csv", "synth_pairs_full.csv", "synth_wide.csv", "synth_pairs_wide.csv")
 DATA_SLUG = "hack09-data"
 
 

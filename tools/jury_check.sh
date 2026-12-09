@@ -42,8 +42,8 @@ for _ in $(seq 1 120); do
   fi
   sleep 0.5
 done
-LOAD=$(python3 -c "import time; print(round(time.time() - $START, 1))" 2>/dev/null || echo "?")
-echo "   сервис ответил на /health через ${LOAD} с (лимит 60)"
+LOAD=$(awk -v a="$START" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')
+echo "   сервис ответил на /health через ${LOAD} с (лимит 60; с учётом запуска проверочного контейнера)"
 
 echo "== полный бенч на data/check.csv (из соседнего контейнера, без интернета)"
 MSYS_NO_PATHCONV=1 docker run --rm --network "$NET" --cpuset-cpus=4-7 \
