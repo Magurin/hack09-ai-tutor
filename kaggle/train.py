@@ -40,6 +40,9 @@ REPO_REF = os.getenv("REPO_REF", "")
 BASE_MODEL = os.getenv("BASE_MODEL", "Qwen/Qwen3.5-0.8B")
 LLAMA_TAG = os.getenv("LLAMA_TAG", "b13075")              # как в базовом образе организатора
 EXTRA_CSV = [p for p in os.getenv("EXTRA_CSV", "").split(",") if p]  # доп. данные, пути от корня репо
+KK_OVERSAMPLE = float(os.getenv("KK_OVERSAMPLE", "1"))     # 1.5 = каждая вторая казахская запись дважды
+AUX_PAIRS = os.getenv("AUX_PAIRS", "")                      # CSV с парами ru–kk для задачи перевода
+AUX_ROWS: list[dict] = []
 
 EPOCHS = float(os.getenv("EPOCHS", "3"))
 MAX_STEPS = int(os.getenv("MAX_STEPS", "30" if SMOKE else "-1"))
@@ -101,7 +104,8 @@ sys.path.insert(0, str(ROOT))
 #<<INLINE app/leak.py>>
 #<<INLINE app/prompting.py>>
 from app.leak import is_same_answer, leaks_answer  # INLINED-REMOVE
-from app.prompting import SYSTEM_PROMPT, parse_output, target_from_row, user_text  # INLINED-REMOVE
+from app.prompting import (SYSTEM_PROMPT, parse_output, split_hints, target_from_row,  # INLINED-REMOVE
+                           target_text, translate_text, user_text)  # INLINED-REMOVE
 
 REPORT: dict = {"mode": MODE, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "steps": {}}
 T0 = time.time()
@@ -214,10 +218,21 @@ def load_data() -> tuple[list[dict], list[dict]]:
         log(f"доп. данные {path.name}: {len(rows)}")
         train += rows
     check = read(data_dir / "check.csv")
-    random.Random(SEED).shuffle(train)
+    rng = random.Random(SEED)
+    if KK_OVERSAMPLE > 1:  # казахский режется токенизатором в 1,5 раза мельче русского — даём ему больше примеров
+        kk = [r for r in train if r["language"] == "kk"]
+        extra = rng.sample(kk, min(len(kk), int(len(kk) * (KK_OVERSAMPLE - 1))))
+        train += extra
+        log(f"казахские записи продублированы: +{len(extra)}")
+    rng.shuffle(train)
     if LIMIT_ROWS:
         train = train[:LIMIT_ROWS]
-    REPORT["train_rows"], REPORT["check_rows"] = len(train), len(check)
+    if AUX_PAIRS:
+        path = data_dir / Path(AUX_PAIRS).name
+        AUX_ROWS.extend(read(path)[:LIMIT_ROWS or None])
+        REPORT["data_sha"][path.name] = sha(path)
+        log(f"пары для задачи перевода ru→kk: {len(AUX_ROWS)}")
+    REPORT["train_rows"], REPORT["check_rows"], REPORT["aux_rows"] = len(train), len(check), len(AUX_ROWS)
     log(f"train {len(train)}, check {len(check)}")
     return train, check
 
@@ -254,6 +269,17 @@ def train_model(train_rows: list[dict]) -> Path:
             too_long += 1
             continue
         examples.append({"input_ids": ids, "labels": [-100] * len(prompt_ids) + target_ids})
+    # --- вспомогательная задача: перевод готового разбора с русского на казахский (только при обучении)
+    for pair in AUX_ROWS:
+        ru = target_text(pair["ru_diagnosis"], split_hints(pair["ru_hints"]), pair["ru_check"])
+        kk = target_text(pair["kk_diagnosis"], split_hints(pair["kk_hints"]), pair["kk_check"])
+        msgs = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": translate_text(ru)}]
+        prompt_ids = tok(tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True,
+                                                 enable_thinking=False), add_special_tokens=False)["input_ids"]
+        target_ids = tok(kk, add_special_tokens=False)["input_ids"] + [end_id]
+        if len(prompt_ids) + len(target_ids) <= MAX_LEN:
+            examples.append({"input_ids": prompt_ids + target_ids,
+                             "labels": [-100] * len(prompt_ids) + target_ids})
     lens = sorted(len(e["input_ids"]) for e in examples)
     tgt = sorted(sum(1 for x in e["labels"] if x != -100) for e in examples)
     REPORT["tokens"] = {"examples": len(examples), "dropped_too_long": too_long,

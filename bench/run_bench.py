@@ -147,6 +147,8 @@ def main() -> None:
     parser.add_argument("--out", default="bench_results.json")
     parser.add_argument("--judge", action="store_true",
                         help="отправить ответы LLM-судье (нужны JUDGE_URL и TEAM_TOKEN)")
+    parser.add_argument("--no-report", action="store_true",
+                        help="не писать BENCH_REPORT.md и reports/ (для промежуточных экспериментов)")
     args = parser.parse_args()
 
     rows = load_rows(Path(args.csv), args.limit)
@@ -168,6 +170,8 @@ def main() -> None:
         else:
             judge = send_to_judge(results, url, token)
 
+    if args.no_report:
+        return
     csv_label = args.csv + (f" (неполный прогон: --limit {args.limit})" if args.limit else "")
     text = report.build(metrics, results, csv_path=csv_label, url=args.url,
                         full=not args.limit, judge=judge)

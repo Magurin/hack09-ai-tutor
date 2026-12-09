@@ -13,7 +13,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+
+PROMPT_VERSION = int(os.getenv("PROMPT_VERSION", "1"))
 
 SYSTEM_PROMPT = (
     "Ты — репетитор по математике, физике, химии и информатике. Никогда не называй верный ответ. "
@@ -22,9 +25,16 @@ SYSTEM_PROMPT = (
 )
 
 
-def user_text(row: dict, student_correct: bool) -> str:
-    """Сообщение пользователя. Верен ли ответ ученика, определяет код, а не модель."""
-    return (
+def user_text(row: dict, student_correct: bool, version: int | None = None) -> str:
+    """Сообщение пользователя. Верен ли ответ ученика, определяет код, а не модель.
+
+    Версия промпта (PROMPT_VERSION) должна совпадать при обучении и в сервисе:
+      1 — подписи полей по-русски для обоих языков;
+      2 — для казахских записей в конце добавлена инструкция на казахском: маленькой модели так
+          проще включить нужный язык, чем по метке «Язык: kk».
+    """
+    version = PROMPT_VERSION if version is None else version
+    text = (
         f"Язык: {row['language']}\n"
         f"Предмет: {row['subject']}\n"
         f"Задача: {str(row['task']).strip()}\n"
@@ -32,6 +42,15 @@ def user_text(row: dict, student_correct: bool) -> str:
         f"Ответ ученика: {str(row['student_answer']).strip()}\n"
         f"Ответ ученика верный: {'да' if student_correct else 'нет'}"
     )
+    if version >= 2 and row["language"] == "kk":
+        text += "\nЖауапты қазақ тілінде жаз."
+    return text
+
+
+def translate_text(ru_target: str) -> str:
+    """Вспомогательная задача при обучении: перевести готовый разбор с русского на казахский.
+    В сервисе не используется; подтягивает слабый казахский к сильному русскому."""
+    return "Переведи разбор на казахский язык, сохрани формат.\nЖауапты қазақ тілінде жаз.\n" + ru_target
 
 
 def split_hints(text: str) -> list[str]:

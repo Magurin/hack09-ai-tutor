@@ -174,9 +174,36 @@ def build(topics: list[Topic], per_topic: int, seed: int, p_correct: float) -> l
     return rows
 
 
+PAIR_COLUMNS = ["subject", "topic", "kind", "ru_diagnosis", "ru_hints", "ru_check",
+                "kk_diagnosis", "kk_hints", "kk_check"]
+
+
+def build_pairs(topics: list[Topic], per_topic: int, seed: int) -> list[dict]:
+    """Параллельные пары «разбор по-русски — тот же разбор по-казахски» для вспомогательной задачи перевода.
+    Каждый эталон в генераторах написан на двух языках для одной и той же задачи; пары без повторов."""
+    rng = random.Random(seed)
+    rows, seen = [], set()
+    for t in topics:
+        for _ in range(per_topic):
+            case = t.gen(rng)
+            options = [(e.code, e.ru, e.kk) for e in case.errors if not error_problems(case, e)]
+            options.append(("ok", case.ok["ru"], case.ok["kk"]))
+            for kind, ru, kk in options:
+                key = (ru[0], tuple(ru[1]), ru[2])
+                if key in seen or text_problems("ru", ru, wrong=False, answer="", task="") \
+                        or text_problems("kk", kk, wrong=False, answer="", task=""):
+                    continue
+                seen.add(key)
+                rows.append({"subject": t.subject, "topic": t.name, "kind": kind,
+                             "ru_diagnosis": ru[0], "ru_hints": " | ".join(ru[1]), "ru_check": ru[2],
+                             "kk_diagnosis": kk[0], "kk_hints": " | ".join(kk[1]), "kk_check": kk[2]})
+    return rows
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser()
+    p.add_argument("--pairs", default="", help="CSV с параллельными ru–kk эталонами (задача перевода)")
     p.add_argument("--check", action="store_true")
     p.add_argument("--only", default="", help="предмет, модуль (topics_math) или название темы")
     p.add_argument("--exclude", default="", help="названия тем через запятую, которые не брать")
@@ -194,6 +221,13 @@ def main() -> None:
         show(topics, args.show)
     if args.check:
         sys.exit(0 if check(topics) else 1)
+    if args.pairs:
+        pairs = build_pairs(topics, args.per_topic, args.seed)
+        with (ROOT / args.pairs).open("w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=PAIR_COLUMNS, lineterminator="\n")
+            w.writeheader()
+            w.writerows(pairs)
+        print(f"{args.pairs}: {len(pairs)} пар, тем {len(topics)}")
     if args.out:
         rows = build(topics, args.per_topic, args.seed, args.p_correct)
         with (ROOT / args.out).open("w", encoding="utf-8", newline="") as f:
