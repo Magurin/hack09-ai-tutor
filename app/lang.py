@@ -58,9 +58,14 @@ def en_words(text: str) -> list[str]:
     return [w for w in _EN_WORD.findall(str(text)) if w.lower() in EN_MARKERS]
 
 
+# Буквы чужих письменностей (иероглифы, арабица, хангыль…): маленькая модель иногда вставляет их посреди
+# ответа — это сразу смешанный язык. Кириллица, латиница (формулы, код) и греческий (α, β, λ) — допустимы.
+_FOREIGN_SCRIPT = re.compile(r"[֐-ࣿ฀-࿿ᄀ-ᇿ぀-ヿ㐀-鿿가-힯豈-﫿]")
+
+
 def field_lang_ok(text: str, lang: str) -> bool:
     text = str(text)
-    if en_words(text):
+    if _FOREIGN_SCRIPT.search(text) or en_words(text):
         return False
     if lang == "ru":
         return not any(c in KAZAKH_LETTERS for c in text.lower())
