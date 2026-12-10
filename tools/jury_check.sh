@@ -46,8 +46,11 @@ LOAD=$(awk -v a="$START" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')
 echo "   сервис ответил на /health через ${LOAD} с (лимит 60; с учётом запуска проверочного контейнера)"
 
 echo "== полный бенч на data/check.csv (из соседнего контейнера, без интернета)"
+# Под Git Bash (Windows) путь из mktemp вида /tmp/... Docker не видит: переводим в путь Windows.
+host_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
 MSYS_NO_PATHCONV=1 docker run --rm --network "$NET" --cpuset-cpus=4-7 \
-  -v "$ROOT:/work" -v "$WORK/repo/models/model.gguf:/checked/model.gguf:ro" -e REPORT_MODEL=/checked/model.gguf \
+  -v "$(host_path "$ROOT"):/work" -v "$(host_path "$WORK/repo/models/model.gguf"):/checked/model.gguf:ro" \
+  -e REPORT_MODEL=/checked/model.gguf \
   -w /work -e PYTHONUTF8=1 --entrypoint python3 "$IMAGE" \
   -m bench.run_bench --url http://tutor-jury:8000 --csv data/check.csv --examples 2
 echo "== журнал сервиса: повторные генерации и шаблоны"
