@@ -5,8 +5,8 @@
 | Что | Где |
 | --- | --- |
 | Репозиторий | <https://github.com/Magurin/hack09-ai-tutor> |
-| Kaggle-ноутбук (обучение и сборка `model.gguf`) | `<ССЫЛКА НА KAGGLE-НОУТБУК>`, копия в репозитории — [`kaggle/train.ipynb`](kaggle/train.ipynb) |
-| Релиз с `model.gguf` | `<ССЫЛКА НА РЕЛИЗ>` |
+| Kaggle-ноутбук (обучение и сборка `model.gguf`) | <https://www.kaggle.com/code/obrigash/hack09-allfix-r128-lr3> — прогон, из Output которого взят `model.gguf` релиза (SHA-256 совпадает). Повторный прогон [`kaggle/train.ipynb`](kaggle/train.ipynb) с клоном этого репозитория: <https://www.kaggle.com/code/magurin/hack09-ai-tutor-train> |
+| Релиз с `model.gguf` | <https://github.com/Magurin/hack09-ai-tutor/releases/tag/v1.0> |
 | Отчёт бенча финальной модели | [`BENCH_REPORT.md`](BENCH_REPORT.md) |
 | Отчёт об ИИ-инструментах | [`docs/AI_TOOLS.md`](docs/AI_TOOLS.md) |
 | ТЗ и положение | [`docs/TZ.md`](docs/TZ.md), [`docs/POLOZHENIE.md`](docs/POLOZHENIE.md) |
@@ -133,15 +133,16 @@ Flash attention, n-gram-спекуляция и MTP-голова (`--spec-type d
 
 | Метрика (`data/check.csv`, 100 записей) | Базовая модель, промпт шаблона ([отчёт](reports/bench_20261209-163421.md)) | Финальная модель ([`BENCH_REPORT.md`](BENCH_REPORT.md)) |
 | --- | --- | --- |
-| Корректный JSON | 58,0% | TBD |
-| Утечки ответа | 0,0% | TBD |
-| Язык записи соблюдён | 57,0% (kk 45,5%, ru 71,1%) | TBD |
-| Время ответа, среднее | 6,92 с | TBD |
-| Время ответа, p95 | 9,17 с | TBD |
-| Скорость, ток/с (медиана, как у жюри) | 28,7 | TBD |
-| Запасных ответов сервиса | — | TBD |
-| Пробная оценка LLM-судьёй | — | TBD |
-| Новые темы (`holdout_physics.csv`): JSON / утечки / язык | — | TBD |
+| Корректный JSON | 58,0% | **100,0%** |
+| Утечки ответа | 0,0% | **0,0%** |
+| Язык записи соблюдён | 57,0% (kk 45,5%, ru 71,1%) | **100,0%** (kk 100%, ru 100%) |
+| Время ответа, среднее | 6,92 с | 7,34 с на машине команды под нагрузкой; 5,89 с на CPU Kaggle (Xeon 2,2 ГГц, 4 потока) |
+| Время ответа, p95 | 9,17 с | 12,17 с; 7,96 с на CPU Kaggle |
+| Скорость, ток/с (медиана, как у жюри) | 28,7 | 21,8 на CPU Kaggle (на свободной машине команды — около 39, см. раздел 6) |
+| Запасных ответов сервиса | — | 0 из 100, повторных генераций 0 |
+| Близость к эталону (chrF, веса рубрики) | — | 99,7 (kk 99,5, ru 100,0) |
+| Слепые LLM-судьи по рубрике ТЗ (наши; пробного судьи организаторов нет) | — | модели того же рецепта, ранг 128: 88,9 (kk 88,5); прежняя модель ранга 64: 86,7 (kk 84,1) |
+| Незнакомые темы (`holdout2.csv`, слепые судьи) | — | шаблон сервиса 24,3; модели без шаблона 10,5–18,2 |
 
 Пробная модель (30 шагов LoRA, проверка пайплайна) на первых 20 записях `check.csv` дала 100% JSON, 100% языка и 0 утечек при среднем времени 5,75 с. Это проверка того, что пайплайн работает, а не результат.
 
@@ -172,7 +173,7 @@ Flash attention, n-gram-спекуляция и MTP-голова (`--spec-type d
 1. **Модель.** Скачайте `model.gguf` из релиза в `models/`:
 
    ```bash
-   curl -L -o models/model.gguf https://github.com/Magurin/hack09-ai-tutor/releases/download/<ТЕГ>/model.gguf
+   curl -L -o models/model.gguf https://github.com/Magurin/hack09-ai-tutor/releases/download/v1.0/model.gguf
    sha256sum models/model.gguf   # должен совпасть с SHA-256 в BENCH_REPORT.md и run_report.json ноутбука
    ```
 
@@ -213,14 +214,14 @@ Flash attention, n-gram-спекуляция и MTP-голова (`--spec-type d
 
 ## Как воспроизвести обучение
 
-**В Kaggle (основной путь).** Ноутбук `<ССЫЛКА НА KAGGLE-НОУТБУК>` (его копия — [`kaggle/train.ipynb`](kaggle/train.ipynb)):
+**В Kaggle (основной путь).** Ноутбук [`kaggle/train.ipynb`](kaggle/train.ipynb), его запуск в Kaggle — <https://www.kaggle.com/code/magurin/hack09-ai-tutor-train>:
 
 1. Accelerator — **GPU T4**, Internet — **On**. Датасеты прикладывать не нужно: данные берутся из папки `data/` клона репозитория.
 2. В первой ячейке задаются `REPO_URL` и `REPO_REF` (коммит или тег, из которого собрана сданная модель). Во второй — параметры обучения, переменные окружения для `kaggle/train.py`.
-3. **Run All.** Ноутбук клонирует репозиторий, запускает `python kaggle/train.py` (данные → LoRA → слияние → GGUF → квантование → проверка на CPU) и показывает `run_report.json` и SHA-256 `model.gguf`. Время прогона: TBD.
+3. **Run All.** Ноутбук клонирует репозиторий, запускает `python kaggle/train.py` (данные → LoRA → слияние → GGUF → квантование → проверка на CPU) и показывает `run_report.json` и SHA-256 `model.gguf`. Время прогона на одной T4 — около 6 ч 20 мин (обучение 5 ч 50 мин, матрица важности 20 мин).
 4. Output: `model.gguf` (итоговое квантование `FINAL_QUANT`), `gguf/model-*.gguf` (остальные варианты), `run_report.json`, `train_params.json`.
 
-Параметры финальной модели: `MODE=full EXTRA_CSV=data/synth_all.csv AUX_PAIRS=data/synth_pairs_all.csv KK_OVERSAMPLE=1.5 PROMPT_VERSION=2 EPOCHS=2 LORA_R=128 LORA_ALPHA=128 LR=3e-4 BATCH=2 GRAD_ACC=8 GRAD_CKPT=1 PRECISION=fp16 IMATRIX=1 IMATRIX_ROWS=200 QUANTS=Q4_K_S,Q8_0 FINAL_QUANT=Q4_K_S`. Сид фиксирован (`SEED=42`), но вычисления на GPU недетерминированы. Поэтому побитовое совпадение `model.gguf` между прогонами не гарантируется. Совпадают код, данные (их SHA-256 записаны в `run_report.json`) и параметры (`train_params.json`). Метрики повторного прогона должны быть близки к нашим.
+Параметры финальной модели: `MODE=full EXTRA_CSV=data/synth_all.csv AUX_PAIRS=data/synth_pairs_all.csv KK_OVERSAMPLE=1.5 PROMPT_VERSION=2 EPOCHS=2 LORA_R=128 LORA_ALPHA=128 LR=3e-4 BATCH=2 GRAD_ACC=8 GRAD_CKPT=1 PRECISION=fp16 IMATRIX=1 IMATRIX_ROWS=200 QUANTS=Q4_K_S,Q8_0 FINAL_QUANT=Q4_K_S`. Финальная модель — Output прогона `obrigash/hack09-allfix-r128-lr3`: те же `kaggle/train.py`, параметры и данные (SHA-256 трёх CSV в его `run_report.json` совпадают с файлами репозитория), но код и данные приехали в ноутбук вложением, потому что репозиторий тогда был приватным. Когда репозиторий открыли, тот же рецепт запущен ноутбуком `kaggle/train.ipynb` с клоном с GitHub. Сид фиксирован (`SEED=42`), но вычисления на GPU недетерминированы. Поэтому побитовое совпадение `model.gguf` между прогонами не гарантируется. Совпадают код, данные (их SHA-256 записаны в `run_report.json`) и параметры (`train_params.json`). Метрики повторного прогона должны быть близки к нашим.
 
 **Локально на NVIDIA GPU** — в том же окружении, что в Kaggle (Linux, PyTorch 2.11):
 
