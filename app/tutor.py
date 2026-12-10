@@ -43,6 +43,9 @@ RETRIES = int(os.getenv("RETRIES", "2"))                  # дополнител
 # Новую попытку не начинаем, если не успеем. ТЗ: в среднем до 10 с, ответ дольше 30 с — пустой.
 # 15 с оставляют запас до 30 с даже на CPU в 1,5 раза медленнее нашего (одна попытка ~6 с, максимум ~11 с).
 TIME_BUDGET_S = float(os.getenv("TIME_BUDGET_S", "15"))
+# Жёсткий предел на весь ответ: генерация, не уложившаяся в него, обрывается, и ученик получает лучший
+# из уже готовых ответов или шаблон. Пустой ответ (дольше 30 с) хуже шаблонного.
+HARD_DEADLINE_S = float(os.getenv("HARD_DEADLINE_S", "24"))
 RETRY_TEMPERATURES = (0.0, 0.5, 0.8, 1.0)
 # Детектор незнакомых тем (app/novelty.py): похожесть условия на задачи из обучения ниже порога — отвечаем
 # шаблоном. Слепая оценка судьёй на новых темах: шаблон 21,6 из 100, модель 10,7. Порог — посередине зазора
@@ -235,9 +238,11 @@ class LlamaCppBackend:
         self.session = requests.Session()
         self.url = os.getenv("LLAMA_URL", "http://127.0.0.1:8081") + "/v1/chat/completions"
 
+    timeout: float = 60.0  # Tutor.answer ставит остаток времени до HARD_DEADLINE_S перед каждой попыткой
+
     def generate(self, messages: list[dict], *, row: dict, student_ok: bool, temperature: float,
                  seed: int) -> str:
-        resp = self.session.post(self.url, timeout=60, json={
+        resp = self.session.post(self.url, timeout=(5, self.timeout), json={
             "messages": messages, "temperature": temperature, "seed": seed, "max_tokens": MAX_NEW_TOKENS,
             "cache_prompt": True,
             # Qwen3.5 по умолчанию «думает» перед ответом; репетитору это не нужно
@@ -277,8 +282,16 @@ class Tutor:
         best, best_issues, raw, history = None, None, "", []
         for attempt in range(1 + RETRIES):
             t = time.perf_counter()
-            raw = self.backend.generate(messages, row=row, student_ok=student_ok,
-                                        temperature=RETRY_TEMPERATURES[min(attempt, 3)], seed=attempt + 1)
+            left = HARD_DEADLINE_S - (t - start)
+            if left < 1:
+                break
+            self.backend.timeout = left
+            try:
+                raw = self.backend.generate(messages, row=row, student_ok=student_ok,
+                                            temperature=RETRY_TEMPERATURES[min(attempt, 3)], seed=attempt + 1)
+            except Exception as e:  # таймаут или сбой llama-server: отдаём лучшее из готового или шаблон
+                history.append(["backend:" + type(e).__name__])
+                break
             ans = parse_answer(raw)
             if ans is not None and not student_ok:
                 ans = drop_leaky_parts(ans, row)
