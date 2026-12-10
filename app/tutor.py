@@ -46,7 +46,7 @@ RETRY_TEMPERATURES = (0.0, 0.5, 0.8, 1.0)
 # шаблоном. Слепая оценка судьёй на новых темах: шаблон 21,6 из 100, модель 10,7. Порог — посередине зазора
 # между знакомыми (от 0,74) и новыми (до 0,57) темами на наших данных. NOVELTY_THRESHOLD=0 — выключить.
 NOVELTY_THRESHOLD = float(os.getenv("NOVELTY_THRESHOLD", "0.65"))
-NOVELTY_DATA = [p for p in os.getenv("NOVELTY_DATA", "data/train.csv,data/synth_full.csv").split(",") if p]
+NOVELTY_DATA = [p for p in os.getenv("NOVELTY_DATA", "data/train.csv,data/synth_all.csv").split(",") if p]
 
 
 @dataclass
