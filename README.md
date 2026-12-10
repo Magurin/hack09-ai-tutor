@@ -65,7 +65,7 @@ Q: проверочный вопрос
 
 [`kaggle/train.py`](kaggle/train.py) обучает модель в Kaggle на GPU T4. Те же шаги можно выполнить локально в Docker.
 
-- LoRA (r=128, alpha=128) на всех линейных слоях языковой модели: внимание, линейное внимание, MLP. Без зрения, эмбеддингов, `lm_head` и MTP-головы. Learning rate 2e-4, косинусное расписание, 2 эпохи, fp16.
+- LoRA (r=128, alpha=128) на всех линейных слоях языковой модели: внимание, линейное внимание, MLP. Без зрения, эмбеддингов, `lm_head` и MTP-головы. Learning rate 3e-4, косинусное расписание, 2 эпохи, fp16.
 - Рецепт выбран по сетке из ~25 прогонов на Kaggle (ранг 64/128/256, alpha, learning rate 1e-4/2e-4/3e-4, 2–3 эпохи, сиды, доля казахского). Каждая модель оценивалась на `check.csv` в одинаковых условиях: CPU-сеанс Kaggle, 4 потока ([`tools/kaggle_eval.py`](tools/kaggle_eval.py)). Ранг 128 и 256 дают 99,9–100 по близости к эталону; ранг 64 на тех же данных — 99,3–99,8. Слепые LLM-судьи на `check.csv` ставят моделям ранга 128 88,9 балла, казахскому — 88,4–88,5, а модели ранга 64 на прежних данных — 86,7, казахскому — 84,1. Learning rate 3e-4 равноценен 2e-4, 1e-4 хуже (98,2 при ранге 128, 88,9 при ранге 64). Третья эпоха прироста не даёт.
 - Loss выходит на плато к концу второй эпохи: средний loss по эпохам у прогона на 5 эпох 0,51 → 0,037 → 0,007 → 0,002 → 0,001. На `check.csv` (Q4_K_M) 3 эпохи дали 98,5, 5 эпох — 99,0, то есть разницу в пределах шума на 100 записях, а обучение в 1,5 и 2,5 раза длиннее. График строится скриптом [`tools/plot_loss.py`](tools/plot_loss.py) по `run_report.json`:
 
@@ -163,7 +163,7 @@ Flash attention, n-gram-спекуляция и MTP-голова (`--spec-type d
 
    Здесь близость к эталону вводит в заблуждение (модели 25–26,5 против 17,4 у шаблонов), а судьи ставят шаблонам больше. Поэтому в сервисе незнакомые темы отвечает шаблон (раздел 2), а новые темы мы добавляли в обучение синтетикой (раздел 4): тема, которая есть в обучении, для модели уже знакомая.
 
-Итог экспериментов, перенесённый в финальную модель: ранг 128, шаг 2e-4–3e-4, 2 эпохи, вся синтетика (122 темы), дублирование казахского и задача перевода ru→kk.
+Итог экспериментов, перенесённый в финальную модель: ранг 128, шаг 3e-4 (2e-4 равноценен), 2 эпохи, вся синтетика (122 темы), дублирование казахского и задача перевода ru→kk.
 
 ## Как собрать и запустить
 
@@ -219,7 +219,7 @@ Flash attention, n-gram-спекуляция и MTP-голова (`--spec-type d
 3. **Run All.** Ноутбук клонирует репозиторий, запускает `python kaggle/train.py` (данные → LoRA → слияние → GGUF → квантование → проверка на CPU) и показывает `run_report.json` и SHA-256 `model.gguf`. Время прогона: TBD.
 4. Output: `model.gguf` (итоговое квантование `FINAL_QUANT`), `gguf/model-*.gguf` (остальные варианты), `run_report.json`, `train_params.json`.
 
-Параметры финальной модели: `MODE=full EXTRA_CSV=data/synth_all.csv AUX_PAIRS=data/synth_pairs_all.csv KK_OVERSAMPLE=1.5 PROMPT_VERSION=2 EPOCHS=2 LORA_R=128 LORA_ALPHA=128 LR=2e-4 BATCH=2 GRAD_ACC=8 GRAD_CKPT=1 PRECISION=fp16 IMATRIX=1 IMATRIX_ROWS=200 QUANTS=Q4_K_S,Q8_0 FINAL_QUANT=Q4_K_S`. Сид фиксирован (`SEED=42`), но вычисления на GPU недетерминированы. Поэтому побитовое совпадение `model.gguf` между прогонами не гарантируется. Совпадают код, данные (их SHA-256 записаны в `run_report.json`) и параметры (`train_params.json`). Метрики повторного прогона должны быть близки к нашим.
+Параметры финальной модели: `MODE=full EXTRA_CSV=data/synth_all.csv AUX_PAIRS=data/synth_pairs_all.csv KK_OVERSAMPLE=1.5 PROMPT_VERSION=2 EPOCHS=2 LORA_R=128 LORA_ALPHA=128 LR=3e-4 BATCH=2 GRAD_ACC=8 GRAD_CKPT=1 PRECISION=fp16 IMATRIX=1 IMATRIX_ROWS=200 QUANTS=Q4_K_S,Q8_0 FINAL_QUANT=Q4_K_S`. Сид фиксирован (`SEED=42`), но вычисления на GPU недетерминированы. Поэтому побитовое совпадение `model.gguf` между прогонами не гарантируется. Совпадают код, данные (их SHA-256 записаны в `run_report.json`) и параметры (`train_params.json`). Метрики повторного прогона должны быть близки к нашим.
 
 **Локально на NVIDIA GPU** — в том же окружении, что в Kaggle (Linux, PyTorch 2.11):
 
@@ -227,7 +227,7 @@ Flash attention, n-gram-спекуляция и MTP-голова (`--spec-type d
 docker build -f docker/train.Dockerfile -t ai-tutor-train .
 docker run --rm --gpus all -v "$PWD:/work" \
   -e MODE=full -e EXTRA_CSV=data/synth_all.csv -e AUX_PAIRS=data/synth_pairs_all.csv -e KK_OVERSAMPLE=1.5 \
-  -e PROMPT_VERSION=2 -e EPOCHS=2 -e LORA_R=128 -e LORA_ALPHA=128 -e BATCH=2 -e GRAD_ACC=8 -e GRAD_CKPT=1 -e PRECISION=fp16 \
+  -e PROMPT_VERSION=2 -e EPOCHS=2 -e LORA_R=128 -e LORA_ALPHA=128 -e LR=3e-4 -e BATCH=2 -e GRAD_ACC=8 -e GRAD_CKPT=1 -e PRECISION=fp16 \
   ai-tutor-train python kaggle/train.py
 ```
 
