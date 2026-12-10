@@ -21,7 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LATEST = ROOT / "BENCH_REPORT.md"
 HISTORY = ROOT / "reports"
-MODEL = ROOT / "models" / "model.gguf"
+# REPORT_MODEL — путь к GGUF, который реально проверяли (tools/jury_check.sh), иначе models/model.gguf
+MODEL = Path(os.getenv("REPORT_MODEL", str(ROOT / "models" / "model.gguf")))
 
 
 def _git(*args: str) -> str:

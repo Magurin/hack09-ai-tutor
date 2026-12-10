@@ -47,7 +47,8 @@ echo "   сервис ответил на /health через ${LOAD} с (лим�
 
 echo "== полный бенч на data/check.csv (из соседнего контейнера, без интернета)"
 MSYS_NO_PATHCONV=1 docker run --rm --network "$NET" --cpuset-cpus=4-7 \
-  -v "$ROOT:/work" -w /work -e PYTHONUTF8=1 --entrypoint python3 "$IMAGE" \
+  -v "$ROOT:/work" -v "$WORK/repo/models/model.gguf:/checked/model.gguf:ro" -e REPORT_MODEL=/checked/model.gguf \
+  -w /work -e PYTHONUTF8=1 --entrypoint python3 "$IMAGE" \
   -m bench.run_bench --url http://tutor-jury:8000 --csv data/check.csv --examples 2
 echo "== журнал сервиса: повторные генерации и шаблоны"
 docker logs tutor-jury 2>&1 | grep -c '"novel": true' | sed 's/^/   ответов шаблоном (новая тема): /' || true

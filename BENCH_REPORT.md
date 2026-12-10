@@ -11,8 +11,8 @@
 | Репозиторий | — |
 | Коммит | `—` |
 | Режим | сервис http://tutor-jury:8000 |
-| Файл модели | `models/model.gguf`, 795 МБ |
-| SHA-256 модели | `d1307d706cb7641fbb72fe5a46f634b79a0268522798abf4bdbbc18eaeba4918` |
+| Файл модели | `models/model.gguf` (final-c, Q4_K_S), 494 МБ |
+| SHA-256 модели | `5a5953f62e2a6d2928b401790bd2a6b16f6c2ce6063d2116de8fac766a337a93` |
 | Данные | `data/check.csv`, 100 записей |
 | Полный прогон | да |
 | Машина | Linux x86_64, 16 CPU |
